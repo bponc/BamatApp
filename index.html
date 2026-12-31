@@ -9,67 +9,133 @@
 @media(prefers-color-scheme:dark){:root{--bg:#0d1a16;--card:#162a23;--ink:#e8f3ee;--go:#3fbf90;--on:#06140f;color-scheme:dark}}
 body{margin:0 auto;max-width:460px;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
 h1{margin:0 0 12px;border-bottom:6px solid var(--tag);display:inline-block}
-nav{display:flex;gap:8px;margin-bottom:12px}
 button,input,textarea{font:inherit;box-sizing:border-box;border-radius:8px;padding:12px;border:2px solid var(--go)}
 input,textarea{width:100%;margin-bottom:8px;background:var(--card);color:var(--ink)}
 button{background:var(--go);color:var(--on);width:100%;font-weight:700;cursor:pointer}
-nav button[aria-pressed=false]{background:transparent;color:var(--ink)}
+h2{font-size:1.1rem;margin:20px 0 8px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+footer{display:flex;gap:8px;margin-top:24px}
+footer button[aria-pressed=false]{background:transparent;color:var(--ink)}
+[hidden]{display:none}
 .job{background:var(--card);padding:12px;border-radius:8px;margin-top:10px;overflow-wrap:anywhere}
 .job button{margin-top:8px}
 </style>
 </head>
 <body>
 <h1>Leta Delivery</h1>
-<nav>
-<button id="c" aria-pressed="true">Customer</button>
-<button id="d" aria-pressed="false">Driver</button>
-</nav>
+<input id="area" aria-label="Your area" placeholder="Your area (e.g. Juja)">
 <div id="order">
-<input id="area" placeholder="Area (e.g. Juja)">
-<textarea id="items" placeholder="What should be delivered or bought?"></textarea>
+<h2>What do you need?</h2>
+<div class="grid" id="types">
+<button>Shopping</button><button>Parcel</button><button>Gas</button><button>Other</button>
+</div>
+<div id="form" hidden>
+<h2 id="kind"></h2>
+<textarea id="items" placeholder="Describe what you need"></textarea>
 <input id="to" placeholder="Deliver to">
 <input id="fee" type="number" min="1" placeholder="Delivery fee (KES)">
 <button id="send">Request delivery</button>
 </div>
-<div id="find" hidden>
-<input id="where" placeholder="Your area (e.g. Juja)">
 </div>
 <p id="msg" role="status"></p>
 <div id="list"></div>
+<footer><button id="c">Customer</button><button id="d">Driver</button></footer>
 <script>
 const $=id=>document.getElementById(id);
 const CUT=0.15; // your share of each delivery fee
-let jobs=[],driver=false;
-try{jobs=JSON.parse(localStorage.getItem('leta'))||[]}catch(e){}
-const safe=s=>String(s).replace(/[&<>"]/g,ch=>'&#'+ch.charCodeAt(0)+';');
-function save(){try{localStorage.setItem('leta',JSON.stringify(jobs))}catch(e){}}
-function show(){
-  const here=$('where').value.trim().toLowerCase();
-  $('order').hidden=driver;$('find').hidden=!driver;
-  $('c').setAttribute('aria-pressed',!driver);$('d').setAttribute('aria-pressed',driver);
-  const rows=jobs.map((j,i)=>{
-    if(driver&&j.step==0&&here&&j.area.toLowerCase()!=here)return'';
-    const cut=Math.round(j.fee*CUT);
-    let status=['Waiting for a driver','On the way','Delivered, waiting for customer','Done'][j.step],btn='';
-    if(driver&&j.step==0)btn='Accept delivery';
-    if(driver&&j.step==1)btn='Mark as delivered';
-    if(!driver&&j.step==2)btn='Confirm and pay (practice)';
-    if(j.step==3)status+=`. Driver gets KES ${j.fee-cut}, app keeps KES ${cut}`;
-    return `<div class="job"><b>${safe(j.items)}</b><br>${safe(j.area)}, to ${safe(j.to)}<br>Fee KES ${j.fee}<br>${status}${btn?`<button data-i="${i}">${btn}</button>`:''}</div>`;
-  }).join('');
-  $('list').innerHTML=rows||'<p>No deliveries yet.</p>';
+const URL_='https://fegrwriegczckxztuwlt.supabase.co/rest/v1/orders';
+const KEY='sb_publishable_WHz1xk-mrbT2t-yBXGIkOw_oWT427Vn';
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}};
+const keep=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let jobs=[],driver=false,type='Other',busy=false;
+let ordered=read('leta-ordered',[]),taken=read('leta-taken',[]);
+$('area').value=read('leta-place','');
+async function api(query,method='GET',body){
+  const r=await fetch(URL_+query,{method,headers:{apikey:KEY,'Content-Type':'application/json',Prefer:'return=representation'},body:body&&JSON.stringify(body)});
+  if(!r.ok)throw Error(r.status);
+  return r.json();
 }
-$('send').onclick=()=>{
-  const j={area:$('area').value.trim(),items:$('items').value.trim(),to:$('to').value.trim(),fee:Math.round(+$('fee').value),step:0};
-  if(!j.area||!j.items||!j.to||!(j.fee>0)){$('msg').textContent='Fill in all four boxes.';return}
-  jobs.unshift(j);save();$('msg').textContent='Request sent. Tap Driver to see it.';
-  $('items').value='';show();
+async function load(){
+  const mine=[...ordered,...taken];
+  try{
+    const open=await api('?select=*&step=eq.0&order=id.desc&limit=30');
+    const own=mine.length?await api(`?select=*&order=id.desc&id=in.(${mine.slice(-60)})`):[];
+    jobs=[...new Map([...open,...own].map(j=>[j.id,j])).values()].sort((x,y)=>y.id-x.id);
+    show();
+  }catch(e){$('msg').textContent='Could not load orders. Check your internet. ('+e.message+')'}
+}
+async function add(j){
+  const [row]=await api('','POST',j);
+  ordered.push(row.id);keep('leta-ordered',ordered);
+}
+const safe=s=>String(s).replace(/[&<>"]/g,ch=>'&#'+ch.charCodeAt(0)+';');
+const pay=j=>j.fee-Math.round(j.fee*CUT);
+function card(j){
+  const status=['Waiting for a driver','On the way','Delivered, waiting for customer','Done'][j.step];
+  let btn='';
+  if(driver&&j.step==0)btn='Accept delivery';
+  if(driver&&j.step==1)btn='Mark as delivered';
+  if(!driver&&j.step==2)btn='Confirm and pay (practice)';
+  if(!driver&&j.step==3)btn='Order again';
+  return `<div class="job"><b>${safe(j.type||'Other')}: ${safe(j.items)}</b><br>${safe(j.area)}, to ${safe(j.destination)}<br>Fee KES ${j.fee}<br>${status}${btn?`<button data-i="${j.id}">${btn}</button>`:''}</div>`;
+}
+function section(title,list,empty){
+  if(!list.length&&!empty)return'';
+  return `<h2>${title}</h2>`+(list.map(card).join('')||`<p>${empty}</p>`);
+}
+function show(){
+  $('order').hidden=driver;
+  $('c').setAttribute('aria-pressed',!driver);$('d').setAttribute('aria-pressed',driver);
+  const own=jobs.filter(j=>(driver?taken:ordered).includes(j.id));
+  const done=own.filter(j=>j.step==3);
+  if(!driver){
+    $('list').innerHTML=section('Current orders',own.filter(j=>j.step<3))+section('Past orders',done);
+    return;
+  }
+  const here=$('area').value.trim().toLowerCase();
+  const mine=own.filter(j=>j.step==1);
+  const waiting=jobs.filter(j=>j.step==0&&(!here||j.area.toLowerCase()==here));
+  $('list').innerHTML=section('My current delivery',mine)
+    +(mine.length?'':section('Waiting nearby',waiting,'No deliveries waiting in this area.'))
+    +`<h2>My earnings: KES ${done.reduce((t,j)=>t+pay(j),0)}</h2>`
+    +section('Past deliveries',own.filter(j=>j.step>1));
+}
+$('types').onclick=e=>{
+  if(e.target.tagName!='BUTTON')return;
+  type=e.target.textContent;$('kind').textContent=type;$('form').hidden=false;$('msg').textContent='';
 };
-$('list').onclick=e=>{const i=e.target.dataset.i;if(i!==undefined){jobs[i].step++;save();show()}};
-$('c').onclick=()=>{driver=false;$('msg').textContent='';show()};
-$('d').onclick=()=>{driver=true;$('msg').textContent='';show()};
-$('where').oninput=show;
-show();
+$('send').onclick=async()=>{
+  const j={type,area:$('area').value.trim(),items:$('items').value.trim(),destination:$('to').value.trim(),fee:Math.round(+$('fee').value),step:0};
+  if(!j.area||!j.items||!j.destination||!(j.fee>0)){$('msg').textContent='Fill in your area and all the boxes.';return}
+  if(busy)return;busy=true;$('msg').textContent='Sending...';
+  try{
+    await add(j);$('form').hidden=true;$('items').value=$('to').value=$('fee').value='';
+    $('msg').textContent='Request sent.';await load();
+  }catch(e){$('msg').textContent='Not sent. Try again. ('+e.message+')'}
+  busy=false;
+};
+$('list').onclick=async e=>{
+  const id=+e.target.dataset.i,j=jobs.find(x=>x.id===id);
+  if(!j||busy)return;busy=true;$('msg').textContent='Saving...';
+  try{
+    if(j.step==3){
+      const {type,area,items,destination,fee}=j;
+      await add({type,area,items,destination,fee,step:0});$('msg').textContent='Request sent.';
+    }else{
+      // only changes the order if nobody else changed it first
+      const rows=await api(`?id=eq.${id}&step=eq.${j.step}`,'PATCH',{step:j.step+1});
+      if(rows.length&&j.step==0){taken.push(id);keep('leta-taken',taken)}
+      $('msg').textContent=rows.length?'':'Someone else got there first.';
+    }
+    await load();
+  }catch(e){$('msg').textContent='Not saved. Try again. ('+e.message+')'}
+  busy=false;
+};
+$('c').onclick=()=>{driver=false;$('msg').textContent='';show();load()};
+$('d').onclick=()=>{driver=true;$('msg').textContent='';show();load()};
+$('area').oninput=()=>{keep('leta-place',$('area').value);show()};
+show();load();
+setInterval(()=>{if(!document.hidden&&!busy)load()},30000);
 </script>
 </body>
 </html>
